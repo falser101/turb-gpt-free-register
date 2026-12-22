@@ -478,6 +478,13 @@ class RegistrationChainTests(unittest.TestCase):
             self.run_registration()
         self.patches['save_account_data'].assert_not_called()
 
+    def test_codex_reuses_registration_proxy(self):
+        proxy_url = 'http://165.154.163.104:12750'
+        self.patches['BrowserSession'].return_value.proxy = proxy_url
+        with patch('core.codex_oauth.run_codex_oauth', return_value={'status': 'skipped'}) as codex:
+            self.assertTrue(self.run_registration()['success'])
+        codex.assert_called_once_with('a@example.com', proxy=proxy_url)
+
     def test_codex_runs_after_password_and_secret_checkpoints(self):
         p = self.patches
         events = []

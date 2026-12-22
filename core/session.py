@@ -139,7 +139,7 @@ class BrowserSession:
 
         Args:
             proxy: 代理地址，如 "socks5h://user:pass@host:port"。
-                   不传则从 config.PROXY_POOL 随机抽一个。
+                   不传则通过 pick_proxy() 从动态接口或 config.PROXY_POOL 选择。
                    显式传 "" 表示禁用代理。
             detect_exit_geo: 是否探测出口 IP 并自动选择语言/时区画像。
                              套餐查询等短请求可关闭，避免额外网络等待。

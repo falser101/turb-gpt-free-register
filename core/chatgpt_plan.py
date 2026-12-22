@@ -133,11 +133,14 @@ def resolve_plan_check_route(explicit_proxy: Optional[str] = None) -> dict:
 
     candidates = _proxy_lines(getattr(proxy_cfg, "PLAN_CHECK_PROXY", ""))
     # 专用代理配置为代理池时，每次新的套餐查询随机选择一个；
-    # 若未配置专用池，则继续从通用 PROXY_POOL 随机选择。
+    # 若未配置专用池，则由 pick_proxy() 优先从动态代理接口获取，再回退静态 PROXY_POOL。
     selected = random.choice(candidates) if candidates else str(proxy_cfg.pick_proxy() or "").strip()
     if not selected:
         if mode == "proxy":
-            raise ValueError("套餐查询网络模式为 proxy，但未配置 PLAN_CHECK_PROXY 或 PROXY_POOL")
+            raise ValueError("套餐查询网络模式为 proxy，但未配置 PLAN_CHECK_PROXY、PROXY_API_URL 或 PROXY_POOL")
+        fallback_reason = "未配置套餐查询代理或代理池"
+        if str(getattr(proxy_cfg, "PROXY_API_URL", "") or "").strip():
+            fallback_reason = "动态代理接口未返回可用代理，按配置允许直连"
         return {
             "proxy": "",
             "proxy_mode": mode,
@@ -145,7 +148,7 @@ def resolve_plan_check_route(explicit_proxy: Optional[str] = None) -> dict:
             "proxy_used": None,
             "upstream_proxy": "",
             "upstream_proxy_used": None,
-            "proxy_fallback_reason": "未配置套餐查询代理或代理池",
+            "proxy_fallback_reason": fallback_reason,
         }
 
     is_local, available, reason = _local_proxy_status(selected)

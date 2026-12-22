@@ -657,6 +657,27 @@ EDITABLE_FIELDS = [
         ],
     },
     {
+        "key": "PROXY_API_URL", "file": "proxy.py", "type": "str", "group": "代理池",
+        "label": "动态代理提取接口", "help": "每次注册/查活优先 GET 该接口获取一条新代理；兼容返回 data[0].ip/port 或 http://ip:port。留空则使用上方静态代理池。仅保存到 .env",
+        "storage": "env", "secret": True,
+    },
+    {
+        "key": "PROXY_API_TIMEOUT", "file": "proxy.py", "type": "float", "group": "代理池",
+        "label": "动态代理接口超时(秒)", "help": "请求代理提取接口的超时时间，建议 15-30 秒",
+    },
+    {
+        "key": "PROXY_API_RETRIES", "file": "proxy.py", "type": "int", "group": "代理池",
+        "label": "动态代理接口重试次数", "help": "单次获取失败后的重试次数（不含首次请求），建议 2 次",
+    },
+    {
+        "key": "PROXY_API_FALLBACK_TO_POOL", "file": "proxy.py", "type": "bool", "group": "代理池",
+        "label": "动态代理失败回退静态池", "help": "动态接口失败后是否回退到上方静态代理池；静态池为空时不生效",
+    },
+    {
+        "key": "PROXY_API_ALLOW_DIRECT", "file": "proxy.py", "type": "bool", "group": "代理池",
+        "label": "动态代理失败允许直连", "help": "默认关闭；关闭时动态接口失败且无法回退静态池会直接报错，避免服务器真实 IP 直连 OpenAI",
+    },
+    {
         "key": "PROXY_POOL_UPSTREAM_PROXY", "file": "proxy.py", "type": "str", "group": "代理池",
         "label": "代理池上游代理", "help": "可选；代理池每个目标代理通过此本地上游连接。留空则不链式。地址明文显示，仅保存到 .env",
         "storage": "env",

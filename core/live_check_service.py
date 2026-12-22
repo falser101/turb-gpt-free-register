@@ -28,10 +28,14 @@ _NETWORK_RETRY_HINTS = (
 )
 
 
+def _dynamic_proxy_configured(proxy_cfg) -> bool:
+    return bool(str(getattr(proxy_cfg, "PROXY_API_URL", "") or "").strip())
+
+
 def _configured_live_check_proxies(proxy_cfg) -> list[str]:
-    """查活优先使用套餐专用代理池，未配置时使用注册代理池。"""
+    """查活优先使用套餐专用代理；未配置专用代理且未启用动态接口时使用注册代理池。"""
     values = list(getattr(proxy_cfg, "PLAN_CHECK_PROXY", []) or [])
-    if not values:
+    if not values and not _dynamic_proxy_configured(proxy_cfg):
         values = list(getattr(proxy_cfg, "PROXY_POOL", []) or [])
     return [str(value).strip() for value in values if str(value).strip()]
 
@@ -126,11 +130,20 @@ def _run_live_check(*, account_id: int, email: str, proxy: str | None, trigger: 
             return {"ok": False, "status": "failed", "error": "账号已删除或查活状态已被重置"}
         from config import proxy as proxy_cfg
         candidates = _configured_live_check_proxies(proxy_cfg)
+        dynamic_proxy_enabled = _dynamic_proxy_configured(proxy_cfg) and not candidates
         route = resolve_plan_check_route(explicit_proxy=proxy)
-        # 查活规则独立于套餐查询的 direct/auto 选择：只要任一代理池有数据，
-        # 就禁止直连，并从池中随机选择一个出口。
-        if candidates and not str(route.get("proxy") or "").strip():
-            route = _live_proxy_route(random.choice(candidates), proxy_cfg)
+        # 查活规则独立于套餐查询的 direct/auto 选择：只要任一代理源可用，
+        # 就禁止直连，并从池中随机选择一个出口或从动态接口获取一条新代理。
+        if (candidates or dynamic_proxy_enabled) and not str(route.get("proxy") or "").strip():
+            if candidates:
+                route = _live_proxy_route(random.choice(candidates), proxy_cfg)
+            elif route.get("network_route") != "direct_fallback":
+                next_proxy = str(proxy_cfg.pick_proxy() or "").strip()
+                route = (
+                    _live_proxy_route(next_proxy, proxy_cfg)
+                    if next_proxy
+                    else resolve_plan_check_route(explicit_proxy="")
+                )
         selected_proxy = str(route.get("proxy") or "").strip()
         timeout = float(getattr(proxy_cfg, "PLAN_CHECK_TIMEOUT", 15.0) or 15.0)
         # 查活必须沿用账号注册时记录的邮箱来源。不能只调用
@@ -153,7 +166,7 @@ def _run_live_check(*, account_id: int, email: str, proxy: str | None, trigger: 
             f"fallback_reason={route.get('proxy_fallback_reason') or '-'}"
         )
         # 每个代理出口使用独立 BrowserSession/指纹/Cookie。网络类失败后换池中
-        # 尚未使用的代理；池非空时绝不直连。
+        # 尚未使用的代理或重新获取动态代理；存在代理源时绝不直连。
         max_routes = max(1, int(getattr(proxy_cfg, "PLAN_CHECK_MAX_ATTEMPTS", 3) or 3))
         used_proxies: set[str] = set()
         result: dict = {"ok": False, "status": "failed", "error": "查活未执行"}
@@ -184,6 +197,29 @@ def _run_live_check(*, account_id: int, email: str, proxy: str | None, trigger: 
                 relay = None
             if not _retryable_live_check_result(result):
                 break
+
+            if dynamic_proxy_enabled:
+                if route_attempt >= max_routes:
+                    break
+                try:
+                    next_proxy = str(proxy_cfg.pick_proxy() or "").strip()
+                except Exception as exc:
+                    _safe_append_log(
+                        email,
+                        "[查活] 重新获取动态代理失败，停止重试，不直连兜底："
+                        f"{type(exc).__name__}: {str(exc)[:160]}",
+                    )
+                    break
+                if not next_proxy:
+                    _safe_append_log(email, "[查活] 未获取到可替换动态代理，停止重试，不直连兜底")
+                    break
+                _safe_append_log(
+                    email,
+                    "[查活] 当前代理发生网络/403错误，放弃该会话并切换下一代理："
+                    f"{_mask_proxy(next_proxy)}",
+                )
+                route = _live_proxy_route(next_proxy, proxy_cfg)
+                continue
 
             remaining = [item for item in candidates if item not in used_proxies]
             if remaining and route_attempt < max_routes:

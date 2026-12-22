@@ -221,7 +221,7 @@ def run_registration(
         email: 注册邮箱
         name: 用户显示名称
         birthday: 生日，格式 YYYY-MM-DD
-        proxy: 代理地址（不传则从 PROXY_POOL 随机抽）
+        proxy: 代理地址（不传则自动从动态代理接口或 PROXY_POOL 选择）
         otp_code: 邮箱验证码（如果为None，会等待手动输入）
     """
     # 可选注册驱动：
@@ -307,7 +307,7 @@ def run_registration(
 
         email_context = email_context or get_acquired_email_context(email) or None
 
-        # 创建浏览器会话（proxy=None 时自动从 config.PROXY_POOL 随机抽一个）
+        # 创建浏览器会话（proxy=None 时自动从动态代理接口或 config.PROXY_POOL 选择一个）
         fingerprint_seed = _protocol_registration_fingerprint_seed(email)
         reuse_fingerprint = fingerprint_seed is not None
         # 单个 BrowserSession 生命周期内始终复用同一指纹；是否跨任务按邮箱
@@ -320,13 +320,16 @@ def run_registration(
         # 从代理 URL 中抽取 sid 段做日志，避免把账号密码完整打印
         proxy_label = "无"
         if session.proxy:
-            # 形如 socks5h://user-region-JP-sid-XXXX-t-5:pass@host:port
+            # 带认证的代理形如 socks5h://user-region-JP-sid-XXXX-t-5:pass@host:port
             try:
-                sid_part = next(
-                    (seg for seg in session.proxy.split("@")[0].split("-") if len(seg) == 8),
-                    "***",
-                )
-                proxy_label = f"{session.proxy.split('://')[0]}://...sid-{sid_part}...@{session.proxy.split('@')[-1]}"
+                if "@" in session.proxy:
+                    sid_part = next(
+                        (seg for seg in session.proxy.split("@")[0].split("-") if len(seg) == 8),
+                        "***",
+                    )
+                    proxy_label = f"{session.proxy.split('://')[0]}://...sid-{sid_part}...@{session.proxy.split('@')[-1]}"
+                else:
+                    proxy_label = session.proxy
             except Exception:
                 proxy_label = "已配置"
 
@@ -653,7 +656,9 @@ def run_registration(
         check_stop_requested()
         try:
             from core.codex_oauth import run_codex_oauth
-            codex_result = run_codex_oauth(email)
+            # 优先复用注册时的 sticky 出口，避免同账号注册后立刻切换 IP。
+            codex_kwargs = {"proxy": session.proxy} if session.proxy else {}
+            codex_result = run_codex_oauth(email, **codex_kwargs)
         except StopRequested:
             raise
         except Exception as exc:

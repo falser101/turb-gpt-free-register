@@ -103,6 +103,11 @@ from config.openai_protocol import (
 # ---------- 代理池 ----------
 from config.proxy import (
     PROXY_POOL,
+    PROXY_API_URL,
+    PROXY_API_TIMEOUT,
+    PROXY_API_RETRIES,
+    PROXY_API_FALLBACK_TO_POOL,
+    PROXY_API_ALLOW_DIRECT,
     PROXY_POOL_UPSTREAM_PROXY,
     PLAN_CHECK_PROXY_MODE,
     PLAN_CHECK_PROXY,
@@ -116,6 +121,10 @@ from config.proxy import (
     PLAN_CHECK_MIN_INTERVAL,
     PLAN_CHECK_JITTER,
     pick_proxy,
+    fetch_dynamic_proxy,
+    proxy_api_configured,
+    parse_proxy_api_payload,
+    ProxyProviderError,
     PROXY,
 )
 
@@ -250,7 +259,7 @@ def _refresh_top_level_constants() -> None:
     # 简单粗暴：枚举一遍重要常量，覆盖到 _self
     for src in (browser, openai_protocol, _proxy, register, email, twofa, roxybrowser, cloakbrowser, browser_use, skyvern, codex, extract_link, sub2api, humanize, flow_trigger):
         for k in dir(src):
-            if k.isupper() or k in ("pick_proxy", "pick_browser_profile", "build_browser_environment", "validate_browser_profile"):
+            if k.isupper() or k in ("pick_proxy", "fetch_dynamic_proxy", "proxy_api_configured", "parse_proxy_api_payload", "pick_browser_profile", "build_browser_environment", "validate_browser_profile"):
                 setattr(_self, k, getattr(src, k))
 
 
@@ -277,10 +286,13 @@ __all__ = [
     "SEND_SENTINEL_ON_EMAIL_OTP_VALIDATE", "CHATGPT_ANON_BOOTSTRAP_ENABLED", "CHATGPT_AUTH_BOOTSTRAP_ENABLED", "CHATGPT_BOOTSTRAP_STRICT",
     "OPENAI_PROXY_RETRY_MAX_ATTEMPTS", "OPENAI_PROXY_RETRY_DELAY", "OPENAI_PREFLIGHT_TIMEOUT",
     # proxy
-    "PROXY_POOL", "PROXY_POOL_UPSTREAM_PROXY", "PLAN_CHECK_PROXY_MODE", "PLAN_CHECK_PROXY", "PLAN_CHECK_UPSTREAM_PROXY",
+    "PROXY_POOL", "PROXY_API_URL", "PROXY_API_TIMEOUT", "PROXY_API_RETRIES",
+    "PROXY_API_FALLBACK_TO_POOL", "PROXY_API_ALLOW_DIRECT", "PROXY_POOL_UPSTREAM_PROXY",
+    "PLAN_CHECK_PROXY_MODE", "PLAN_CHECK_PROXY", "PLAN_CHECK_UPSTREAM_PROXY",
     "PLAN_CHECK_TIMEOUT", "PLAN_CHECK_MAX_ATTEMPTS", "PLAN_CHECK_RETRY_DELAY",
     "PLAN_CHECK_REGISTRATION_RECHECK_DELAY", "PLAN_CHECK_WORKERS", "PLAN_CHECK_QUEUE_LIMIT",
-    "PLAN_CHECK_MIN_INTERVAL", "PLAN_CHECK_JITTER", "pick_proxy", "PROXY",
+    "PLAN_CHECK_MIN_INTERVAL", "PLAN_CHECK_JITTER", "pick_proxy", "fetch_dynamic_proxy",
+    "proxy_api_configured", "parse_proxy_api_payload", "ProxyProviderError", "PROXY",
     # register
     "REGISTER_EMAIL", "REGISTER_PASSWORD", "REGISTER_NAME",
     # email
