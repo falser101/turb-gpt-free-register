@@ -365,15 +365,98 @@ class CloakSeleniumDriver:
         return first_el, cleaned
 
     @staticmethod
-    def _unwrap_js_result(page, handle: Any) -> Any:
+    def _contains_node_ref(value: Any) -> bool:
+        if isinstance(value, str):
+            return value.startswith("ref: <")
+        if isinstance(value, dict):
+            return any(CloakSeleniumDriver._contains_node_ref(v) for v in value.values())
+        if isinstance(value, list):
+            return any(CloakSeleniumDriver._contains_node_ref(v) for v in value)
+        return False
+
+    @classmethod
+    def _unwrap_handle(cls, page: Any, handle: Any, depth: int = 0) -> tuple[Any, bool]:
+        """递归把 JSHandle 结果中的 DOM 节点转换为 CloakElement。
+
+        Playwright 的 json_value() 会把嵌套在 dict/list 里的 DOM 节点序列化成
+        ``ref: <Node>`` 字符串；若直接返回，调用方会把字符串当 WebElement 使用
+        （例如 _click_continue_with_password_if_present 的 result["button"]）。
+        这里通过 get_properties() 逐层取回真实 ElementHandle。返回值第二项表示
+        当前 handle 是否被 CloakElement 保留，保留时调用方不能 dispose。
+        """
         try:
             element = handle.as_element()
         except Exception:
             element = None
         if element is not None:
-            return CloakElement(page, handle=element)
+            return CloakElement(page, handle=element), True
+        if depth >= 16:
+            return handle.json_value(), False
         try:
-            return handle.json_value()
+            kind = handle.evaluate(
+                "v => {"
+                " if (v === null) return 'null';"
+                " if (Array.isArray(v)) return 'array';"
+                " if (typeof v === 'object') {"
+                "   const proto = Object.getPrototypeOf(v);"
+                "   if (proto === Object.prototype || proto === null) return 'object';"
+                " }"
+                " return 'other';"
+                "}"
+            )
+        except Exception:
+            kind = "other"
+        if kind in ("object", "array"):
+            try:
+                props = handle.get_properties()
+            except Exception:
+                props = None
+            if props is not None:
+                if kind == "array":
+                    ordered_keys = sorted(
+                        props.keys(),
+                        key=lambda k: (0, int(k)) if str(k).isdigit() else (1, str(k)),
+                    )
+                    values = []
+                    for key in ordered_keys:
+                        child = props[key]
+                        value, retained = cls._unwrap_handle(page, child, depth + 1)
+                        if not retained:
+                            try:
+                                child.dispose()
+                            except Exception:
+                                pass
+                        values.append(value)
+                    return values, False
+                result = {}
+                for key, child in props.items():
+                    value, retained = cls._unwrap_handle(page, child, depth + 1)
+                    if not retained:
+                        try:
+                            child.dispose()
+                        except Exception:
+                            pass
+                    result[str(key)] = value
+                return result, False
+        return handle.json_value(), False
+
+    @classmethod
+    def _unwrap_js_result(cls, page: Any, handle: Any) -> Any:
+        retained = False
+        try:
+            try:
+                element = handle.as_element()
+            except Exception:
+                element = None
+            if element is not None:
+                retained = True
+                return CloakElement(page, handle=element)
+            # 快路径：纯 JSON 结果只做一次序列化；只有包含嵌套 DOM 节点时才逐层取 handle。
+            value = handle.json_value()
+            if not cls._contains_node_ref(value):
+                return value
+            value, retained = cls._unwrap_handle(page, handle)
+            return value
         except Exception as exc:
             msg = str(exc)
             if "Execution context was destroyed" in msg or "navigation" in msg.lower():
@@ -381,10 +464,11 @@ class CloakSeleniumDriver:
                 return {"ok": True, "reason": "navigation_after_script"}
             raise
         finally:
-            try:
-                handle.dispose()
-            except Exception:
-                pass
+            if not retained:
+                try:
+                    handle.dispose()
+                except Exception:
+                    pass
 
     def _evaluate(self, script: str, args: tuple[Any, ...], async_mode: bool) -> Any:
         first_el, serial_args = self._serialize_args(args)
