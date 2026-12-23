@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import platform
 import re
 import time
 from dataclasses import dataclass
@@ -11,6 +12,42 @@ from typing import Any
 from config import cloakbrowser as _cfg
 
 logger = logging.getLogger(__name__)
+
+
+# Selenium Keys 的私有区字符 -> Playwright keyboard 使用的按键名。
+# 注册流程会用 send_keys(Keys.CONTROL, "a") / send_keys(Keys.BACKSPACE) 清空输入框，
+# 也会逐字符 send_keys 模拟人工输入，不能在适配层里把它们当普通文本。
+_SELENIUM_KEY_MAP = {
+    "\ue003": "Backspace",
+    "\ue004": "Tab",
+    "\ue006": "Enter",
+    "\ue007": "Enter",
+    "\ue008": "Shift",
+    "\ue009": "Control",
+    "\ue00a": "Alt",
+    "\ue00b": "Pause",
+    "\ue00c": "Escape",
+    "\ue00d": "Space",
+    "\ue00e": "PageUp",
+    "\ue00f": "PageDown",
+    "\ue010": "End",
+    "\ue011": "Home",
+    "\ue012": "ArrowLeft",
+    "\ue013": "ArrowUp",
+    "\ue014": "ArrowRight",
+    "\ue015": "ArrowDown",
+    "\ue016": "Insert",
+    "\ue017": "Delete",
+    "\ue03d": "Meta",
+}
+_MODIFIER_KEYS = {"Shift", "Control", "Alt", "Meta"}
+
+
+def _is_selenium_key_char(ch: str) -> bool:
+    if ch in _SELENIUM_KEY_MAP or ch in ("\n", "\r", "\t"):
+        return True
+    # 其它 Selenium Keys 私有区字符目前流程未使用，跳过而不是当普通文本输入。
+    return 0xE000 <= ord(ch) <= 0xF8FF
 
 
 @dataclass
@@ -73,7 +110,8 @@ class CloakElement:
         except Exception:
             # 部分非 input 元素不支持 fill，回退键盘清空。
             self.click()
-            self.page.keyboard.press("Meta+A")
+            select_all = "Meta+A" if platform.system().lower() == "darwin" else "Control+A"
+            self.page.keyboard.press(select_all)
             self.page.keyboard.press("Backspace")
 
     @property
@@ -83,28 +121,94 @@ class CloakElement:
         except Exception:
             return ""
 
-    def send_keys(self, *values: str) -> None:
-        # 兼容 Selenium: el.send_keys(Keys.COMMAND, 'a')。
-        text = "".join(str(v or "") for v in values)
-        lower = text.lower()
+    def _focus_for_keys(self) -> None:
+        """聚焦元素；元素原本未聚焦时把光标放到文本末尾，保持 Selenium 追加语义。"""
         try:
-            self.click()
+            state = self._eval(r"""
+            el => {
+              if (document.activeElement === el) return 'active';
+              try { el.focus(); } catch (e) { return 'focus_failed'; }
+              if (el.isContentEditable) {
+                try {
+                  const range = document.createRange();
+                  range.selectNodeContents(el);
+                  range.collapse(false);
+                  const sel = window.getSelection();
+                  sel.removeAllRanges();
+                  sel.addRange(range);
+                  return 'contenteditable_end';
+                } catch (e) {}
+              }
+              try {
+                const len = typeof el.value === 'string' ? el.value.length : 0;
+                el.setSelectionRange(len, len);
+                return 'range_end';
+              } catch (e) {
+                // type=email/number 等不支持 setSelectionRange，按 End 移到末尾。
+                return 'plain';
+              }
+            }
+            """)
         except Exception:
-            pass
-        if "\ue03d" in text or "\ue009" in text or "command" in lower or "control" in lower:
-            # Selenium Keys.CONTROL/COMMAND 编码可能传入私有区字符；这里按全选处理。
+            state = "error"
+        if state == "plain":
             try:
-                self.page.keyboard.press("Meta+A")
+                self.page.keyboard.press("End")
             except Exception:
-                self.page.keyboard.press("Control+A")
+                pass
+
+    def send_keys(self, *values: str) -> None:
+        """按 Selenium 语义输入/追加文本，并支持 Keys.CONTROL/COMMAND 组合键。"""
+        text = "".join(str(v or "") for v in values)
+        if not text:
             return
+        self._focus_for_keys()
+        keyboard = getattr(self.page, "keyboard", None)
+        if keyboard is None:
+            return
+        held_modifiers: list[str] = []
+
+        def press_mapped(key_name: str) -> None:
+            keyboard.press(key_name)
+
         try:
-            if self.locator is not None:
-                self.locator.fill(text, timeout=10000)
-            else:
-                self.handle.fill(text, timeout=10000)
-        except Exception:
-            self.page.keyboard.type(text, delay=35)
+            i = 0
+            while i < len(text):
+                ch = text[i]
+                mapped = _SELENIUM_KEY_MAP.get(ch)
+                if mapped is None and ch in ("\n", "\r"):
+                    mapped = "Enter"
+                elif mapped is None and ch == "\t":
+                    mapped = "Tab"
+                if mapped is not None:
+                    if mapped in _MODIFIER_KEYS:
+                        if mapped not in held_modifiers:
+                            keyboard.down(mapped)
+                            held_modifiers.append(mapped)
+                    else:
+                        press_mapped(mapped)
+                    i += 1
+                    continue
+                if _is_selenium_key_char(ch):
+                    i += 1
+                    continue
+                # 连续普通文本整段输入；持有修饰键时按单键发送成组合键。
+                j = i + 1
+                while j < len(text) and not _is_selenium_key_char(text[j]):
+                    j += 1
+                chunk = text[i:j]
+                if held_modifiers:
+                    for c in chunk:
+                        press_mapped(c)
+                else:
+                    keyboard.type(chunk)
+                i = j
+        finally:
+            for key_name in reversed(held_modifiers):
+                try:
+                    keyboard.up(key_name)
+                except Exception:
+                    pass
 
     def get_attribute(self, name: str) -> str | None:
         try:
